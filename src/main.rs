@@ -128,17 +128,17 @@ impl eframe::App for Viewer {
             let height = (ui.available_height()/3.0 - 25.0).max(100.0);
             ui.label("Candidate guiding corrections (raw)");
             Plot::new("corrections").height(height).legend(Default::default()).link_axis("time", [true,false]).show(ui, |p| {
-                p.line(Line::new("Axis A / field 5", self.series(0x3d,4)));
-                p.line(Line::new("Axis B / field 6", self.series(0x3d,5)));
-                if let Some(r) = self.images.get(self.selected) { p.vline(VLine::new("Selected image",self.seconds(r))); }
+                p.line(Line::new(self.series(0x3d,4)).name("Axis A / field 5"));
+                p.line(Line::new(self.series(0x3d,5)).name("Axis B / field 6"));
+                if let Some(r) = self.images.get(self.selected) { p.vline(VLine::new(self.seconds(r)).name("Selected image")); }
             });
             for (field,title) in [(0,"Star X (candidate pixels)"),(1,"Star Y (candidate pixels)")] {
                 ui.label(title);
                 Plot::new(title).height(height).legend(Default::default()).link_axis("time",[true,false]).show(ui, |p| {
                     for kind in [0x3a,0x3b,0x3c] {
-                        p.line(Line::new(format!("0x{kind:02X}"),self.series(kind,field)));
+                        p.line(Line::new(self.series(kind,field)).name(format!("0x{kind:02X}")));
                     }
-                    if let Some(r) = self.images.get(self.selected) { p.vline(VLine::new("Selected image",self.seconds(r))); }
+                    if let Some(r) = self.images.get(self.selected) { p.vline(VLine::new(self.seconds(r)).name("Selected image")); }
                 });
             }
             ui.label("Horizontal axis: seconds since first record. Scroll to zoom; drag to pan.");
