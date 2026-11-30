@@ -77,3 +77,10 @@ The session dashboard opens automatically when a log folder is loaded. Use the l
 The Overview presents session statistics and a rolling RMS trend. Guiding Performance includes the phase selector, pixel scale, statistics range and RMS cards. Guiding and Guiding Performance share a resizable guide camera panel with frame navigation and independently configurable star markers, labels and selected-channel filtering. The selected image timestamp is marked in the plots when inside the displayed session. The camera panel scrolls independently of the graphs. The toolbar provides session opening, export and light/dark theme switching.
 
 Star A/B/C are intentionally neutral names: primary and secondary roles are not established. Technical record IDs and interpretation limitations are available in Advanced.
+
+
+## Interactive frame selection and additional channels
+
+Click any Guiding or Guiding Performance plot to load the recorded JPEG nearest to that time within the displayed session. The camera panel shows the time offset; no exact image is implied between recorded frames. Dragging still pans the graph. Frame navigation updates the yellow marker in the opposite direction.
+
+The viewer discovers present known star record types (0x3A–0x3C) instead of requiring all three. Advanced lists every observed record type, payload size and count. Unknown 24-byte types with plausible finite, non-negative centroid coordinates can be manually enabled as experimental star channels. Enabled channels participate in the plots, RMS selector, overlays and CSV exports. The estimated error CSV identifies channels by their hexadecimal record type. This supports additional distinct record types without assuming that every unknown record is a star. Multiple stars packed into one record or encoded by an unknown identifier are not yet decoded, and the number of logged channels does not prove the number of stars used internally by the guider.
