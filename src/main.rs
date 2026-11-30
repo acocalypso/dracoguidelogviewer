@@ -197,7 +197,7 @@ impl eframe::App for Viewer {
             egui::ScrollArea::vertical().show(ui,|ui| {
                 for (title,series) in plots {
                     ui.label(title);
-                    Plot::new((self.generation,title)).height(height).legend(Default::default()).link_axis(("time",self.generation),[true,false]).show(ui, |p| {
+                    Plot::new((self.generation,title)).height(height).legend(Default::default()).link_axis(egui::Id::new(("time",self.generation)),[true,false]).show(ui, |p| {
                         for (kind,field,name) in series {
                             p.line(Line::new(self.series(kind,field)).name(name));
                         }
