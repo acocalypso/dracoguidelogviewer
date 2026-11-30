@@ -17,15 +17,21 @@ A session folder contains `storage` (binary telemetry) and optionally `img` (rec
 
 ### Overview
 
+![Session overview with RMS statistics and guiding trend](docs/screenshots/overview.png)
+
 A session dashboard with estimated total RMS, session duration, frame count, valid star samples, start time, image scale, observation phases and telemetry record count. The trend graph shows the estimated rolling 60-second total RMS of the first available star channel.
 
 ### Guiding
+
+![Guiding graphs with synchronized camera preview and star overlays](docs/screenshots/guiding.png)
 
 Inspect candidate mount correction rates and the recorded X/Y positions of the guide stars. The right-hand camera panel displays the original JPEG frame with optional star markers and matching measurements.
 
 Click a graph at any time to load the nearest recorded image, or use the frame slider and Previous/Next buttons to move the yellow time marker in the graphs. The camera panel reports the time offset if no image exists at the exact clicked time. Scroll over plots to zoom and drag to pan. Resize the camera panel by dragging its divider.
 
 ### Guiding performance
+
+![Estimated guiding RMS and total error with camera preview](docs/screenshots/guiding-performance.png)
 
 Analyze estimated star displacement and guiding RMS in pixels or arcseconds. Choose a star channel, an observation phase or all phases, the statistics time range and a rolling window of 30, 60 or 120 seconds.
 
@@ -41,6 +47,8 @@ Analyze estimated star displacement and guiding RMS in pixels or arcseconds. Cho
 The default image scale is an estimated **1.212 arcsec/pixel**, adjustable for the optical configuration. Camera X/Y are not RA/DEC; the radial error is useful for both Alt-Az and EQ operation without an additional altitude correction.
 
 ### Guide stars
+
+![Guide star flux, signal quality and peak intensity graphs](docs/screenshots/guide-stars.png)
 
 Inspect the recorded star channels and candidate quality measurements: flux (brightness), SNR (signal quality), peak intensity and star size. These can help identify changes in star visibility, focus or saturation, but their precise firmware definitions are not confirmed.
 
