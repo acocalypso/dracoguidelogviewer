@@ -84,3 +84,10 @@ Star A/B/C are intentionally neutral names: primary and secondary roles are not 
 Click any Guiding or Guiding Performance plot to load the recorded JPEG nearest to that time within the displayed session. The camera panel shows the time offset; no exact image is implied between recorded frames. Dragging still pans the graph. Frame navigation updates the yellow marker in the opposite direction.
 
 The viewer discovers present known star record types (0x3A–0x3C) instead of requiring all three. Advanced lists every observed record type, payload size and count. Unknown 24-byte types with plausible finite, non-negative centroid coordinates can be manually enabled as experimental star channels. Enabled channels participate in the plots, RMS selector, overlays and CSV exports. The estimated error CSV identifies channels by their hexadecimal record type. This supports additional distinct record types without assuming that every unknown record is a star. Multiple stars packed into one record or encoded by an unknown identifier are not yet decoded, and the number of logged channels does not prove the number of stars used internally by the guider.
+
+
+### Total error for Alt-Az and EQ
+
+Guiding Performance overlays instantaneous radial total error, hypot(dx,dy), in green on the signed camera X/Y displacement plot. It can be hidden independently. Mean and peak radial errors use the selected phase and statistics range; total RMS is sqrt(mean(dx²+dy²)), not the mean radial error. The error CSV includes radial displacement in pixels and estimated arcseconds.
+
+This camera-plane magnitude is invariant under an orthogonal rotation of calibrated axes and can be used in either Alt-Az or EQ operation. Do not apply an extra altitude cosine to camera-plane displacements. For mount-coordinate angular offsets instead, the small-angle sky projection would require multiplying azimuth offset by cos(altitude); mount correction rates are not position errors. The phase-median reference remains an estimate rather than the actual firmware lock position, and no field-rotation error across the entire image is measured by a single star's radial displacement.
