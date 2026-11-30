@@ -26,7 +26,7 @@ Open a session directory (e.g. `storage0013`) containing `storage` and optionall
 
 Each record begins with a 32-byte little-endian header: magic 0x5588, type u16, timestamp u64, payload length u32, and 16 additional bytes. Type 0x44 contains JPEG data. Types 0x3a–0x3c are candidate star measurements (six floats). Type 0x3d contains eight doubles; fields 5 and 6 are candidate corrections. Type 0x3e contains six doubles.
 
-Field semantics, timestamp interpretation and physical units are reverse-engineered, not manufacturer-confirmed. The plots show raw values, not calibrated RA/DEC arcseconds or RMS. No private observation logs are included.
+Field semantics, timestamp interpretation and physical units are reverse-engineered, not manufacturer-confirmed. Raw plots remain available; the estimated RMS tab converts centroid displacement using a configurable provisional image scale. No private observation logs are included.
 
 ## Tests
 
@@ -36,6 +36,8 @@ cargo test
 
 
 ## Telemetry views
+
+- **Estimated RMS:** phase-relative centroid scatter, trailing RMS and configurable statistics range.
 
 - **Guiding:** candidate mount correction rates and star centroid coordinates.
 - **Star quality:** candidate flux, SNR, peak intensity and star size.
@@ -54,4 +56,15 @@ The image overlay uses the nearest star-channel measurement within 1 second, pro
 | 0x3D | axis A/B position, A/B model rate, A/B correction, A/B target rate |
 | 0x3E | axis A/B position, rotator model rate, correction, target rate, position |
 
-All names above are hypotheses, not a manufacturer specification. Raw values are intentionally not converted into calibrated arcseconds or guiding RMS.
+All names above remain reverse-engineered, not a manufacturer specification. Mount correction conversion assumes degrees/second; it is not a sky-position error.
+
+
+## Estimated guiding RMS
+
+The default provisional guide-camera scale is 1.212 arcsec/pixel, based on the assumed full-resolution 2688 × 1520 camera and 0.905 × 0.512 degree field of view. Verify the optical configuration and binning or adjust the scale manually.
+
+Choose channel A, B or C and an individual phase or all eligible phases. A phase ends at an invalid sample, a gap greater than 2.5 seconds, or a consecutive centroid jump greater than 5 pixels. Phases shorter than 30 samples are excluded. These heuristics are not verified dither or guiding-state detection and may remove real excursions. Each phase uses its own median X/Y centroid as reference. Statistics are sample-weighted across the selected phases and time range; the reference remains fixed for each phase. Trailing 30/60/120-second RMS resets at phase boundaries and includes partial windows.
+
+X and Y are camera axes, not RA/DEC. Total RMS is sqrt(RMS_X² + RMS_Y²). The result estimates centroid scatter, not the firmware's internal guiding lock error. Slow drift, star changes and dithering may affect it. The CSV export includes estimated centroid errors in pixels and arcseconds, phase references, and the selected scale for all eligible phases and channels. Raw telemetry remains available separately.
+
+The Guiding tab optionally converts candidate mount correction rates from assumed deg/s to arcsec/s (multiply by 3600). This is a rate, not an RMS or a projected sky displacement.
