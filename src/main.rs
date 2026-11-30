@@ -609,8 +609,10 @@ impl eframe::App for Viewer {
 }
 
 fn main() -> eframe::Result<()> {
+    let rgba = image::load_from_memory_with_format(include_bytes!("../assets/icon.png"), image::ImageFormat::Png).expect("embedded application icon").to_rgba8();
+    let icon = egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() };
     eframe::run_native("Draco Guide Log Viewer", eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0,900.0]).with_min_inner_size([800.0,600.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0,900.0]).with_min_inner_size([800.0,600.0]).with_icon(icon),
         ..Default::default()
     }, Box::new(|cc| {
         let mut style = (*cc.egui_ctx.style()).clone();
