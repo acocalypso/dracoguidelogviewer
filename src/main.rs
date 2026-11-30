@@ -134,6 +134,7 @@ impl Viewer {
             for name in names { write!(out,",{name}")?; }
             writeln!(out)?;
             for r in self.records.iter().filter(|r| r.kind == kind) {
+                if self.star_kinds.contains(&kind) && r.payload.len()!=24 { continue; }
                 let v = if self.star_kinds.contains(&kind) { floats(r) } else { doubles(r) };
                 if v.len() != count { continue; }
                 write!(out, "{},{}", r.timestamp, timestamp(r.timestamp))?;
@@ -176,6 +177,7 @@ impl Viewer {
     fn series(&self, kind: u16, field: usize) -> PlotPoints<'static> {
         self.records.iter().filter(|r| r.kind == kind && self.in_session(r)).filter_map(|r| {
             if self.hide_invalid && self.star_kinds.contains(&kind) && Self::star(r).is_none() { return None; }
+            if self.star_kinds.contains(&kind) && r.payload.len()!=24 { return None; }
             let values = if self.star_kinds.contains(&kind) { floats(r) } else { doubles(r) };
             let mut value = *values.get(field)?;
             if self.correction_arcsec && kind == 0x3d && (field == 4 || field == 5) { value *= 3600.0; }
@@ -366,7 +368,7 @@ impl Viewer {
 
     fn images_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.heading("Guide camera");
-            ui.small("Recorded frames · linked to the graph");
+            ui.small("Click a graph or use the frame slider");
             ui.add_space(8.0);
             if self.images.is_empty() { ui.label("No image records loaded."); return; }
             let old = self.selected;
@@ -597,4 +599,21 @@ fn main() -> eframe::Result<()> {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         Ok(Box::new(Viewer {tab:5,..Default::default()}))
     }))
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+    #[test]
+    fn graph_click_picks_nearest_in_session_frame() {
+        let mut v=Viewer {origin:100_000,end:200_000,..Default::default()};
+        v.images = [99_900,110_000,130_000,200_100].into_iter().map(|timestamp| Record {kind:0x44,timestamp,payload:vec![]}).collect();
+        v.select_frame_at(26.0);
+        assert_eq!(v.selected,2);
+        assert_eq!(v.clicked_time,Some(126_000));
+        v.select_frame_at(0.0);
+        assert_eq!(v.selected,1);
+        v.select_frame_at(100.0);
+        assert_eq!(v.selected,2);
+    }
 }
