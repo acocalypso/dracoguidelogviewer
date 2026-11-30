@@ -29,6 +29,7 @@ struct Viewer {
     rms_phase: usize,
     rms_window: u64,
     rms_pixels: bool,
+    hide_total_error: bool,
     correction_arcsec: bool,
     rms_start: f64,
     rms_end: f64,
@@ -143,12 +144,12 @@ impl Viewer {
             }
         }
         let mut out = fs::File::create(folder.join("estimated_centroid_errors.csv"))?;
-        writeln!(out,"channel,phase,timestamp_ms,local_time,dx_px,dy_px,dx_arcsec,dy_arcsec,reference_x_px,reference_y_px,scale_arcsec_per_px")?;
+        writeln!(out,"channel,phase,timestamp_ms,local_time,dx_px,dy_px,total_error_px,dx_arcsec,dy_arcsec,total_error_arcsec,reference_x_px,reference_y_px,scale_arcsec_per_px")?;
         for (channel,phases) in self.phases.iter().enumerate() {
             for (i,p) in phases.iter().enumerate() {
                 for sample in &p.samples {
                     let e = guiding::error(sample,p,[1.0,1.0]);
-                    writeln!(out,"{},{},{},{},{},{},{},{},{},{},{}",format!("0x{:04X}",self.star_kinds[channel]),i+1,sample.time,timestamp(sample.time),e[0],e[1],e[0]*self.scale,e[1]*self.scale,p.reference[0],p.reference[1],self.scale)?;
+                    writeln!(out,"{},{},{},{},{},{},{},{},{},{},{},{},{}",format!("0x{:04X}",self.star_kinds[channel]),i+1,sample.time,timestamp(sample.time),e[0],e[1],e[0].hypot(e[1]),e[0]*self.scale,e[1]*self.scale,e[0].hypot(e[1])*self.scale,p.reference[0],p.reference[1],self.scale)?;
                 }
             }
         }
@@ -194,6 +195,7 @@ impl Viewer {
                 let name = star_name(kind);
                 if ui.selectable_value(&mut self.rms_channel,i,name).changed() { self.rms_phase = 0; }
             }
+            ui.checkbox(&mut self.hide_total_error,"Hide total error");
             ui.label("Units:");
             ui.selectable_value(&mut self.rms_pixels,false,"Arcseconds");
             ui.selectable_value(&mut self.rms_pixels,true,"Pixels");
@@ -238,6 +240,21 @@ impl Viewer {
             ("Y RMS",value(stats.y),"Camera vertical axis",egui::Color32::LIGHT_RED),
             ("Samples",stats.count.to_string(),"Selected statistics range",normal),
         ]);
+        if stats.count > 0 {
+            let mut peak=0.0_f64;
+            let mut sum=0.0_f64;
+            for phase in selected {
+                for sample in &phase.samples {
+                    if sample.time >= bounds[0] && sample.time <= bounds[1] {
+                        let e=guiding::error(sample,phase,[scale;2]);
+                        let radial=e[0].hypot(e[1]);
+                        peak=peak.max(radial);
+                        sum+=radial;
+                    }
+                }
+            }
+            ui.label(format!("Mean total error: {:.2} {unit}   ·   Peak total error: {:.2} {unit}",sum/stats.count as f64,peak));
+        }
         ui.collapsing("How this estimate is calculated", |ui| {
             ui.label(format!("{} eligible phases. Invalid samples, gaps over 2.5 s and jumps over 5 px split phases; at least 30 samples are required.",phases.len()));
             ui.label("Each phase has its own median reference. The optical scale and firmware lock position are not verified. Real excursions may be excluded by phase splitting.");
@@ -249,7 +266,7 @@ impl Viewer {
         let colors = [egui::Color32::LIGHT_BLUE,egui::Color32::LIGHT_RED,egui::Color32::LIGHT_GREEN];
         ui.add_space(12.0);
         ui.heading(format!("Star displacement ({unit})"));
-        ui.small("Movement around the estimated reference position.");
+        ui.small("Signed X/Y displacement and radial total error around the estimated reference position.");
         {
             let clicked_error = Plot::new(("rms_error",self.generation,self.rms_channel,self.rms_phase,self.rms_pixels)).height(height).legend(Default::default()).link_axis(group,[true,false]).show(ui,|p| {
                 for phase in selected {
@@ -257,6 +274,13 @@ impl Viewer {
                         let points: Vec<[f64;2]> = phase.samples.iter().map(|s|[time(s.time),guiding::error(s,phase,[scale;2])[axis]]).collect();
                         let name = if axis==0 {"X displacement"} else {"Y displacement"};
                         p.line(Line::new(points).name(name).color(colors[axis]));
+                    }
+                    if !self.hide_total_error {
+                        let points: Vec<[f64;2]> = phase.samples.iter().map(|s| {
+                            let e=guiding::error(s,phase,[scale;2]);
+                            [time(s.time),e[0].hypot(e[1])]
+                        }).collect();
+                        p.line(Line::new(points).name("Total error (estimated)").color(colors[2]));
                     }
                 }
                 p.vline(VLine::new(lo).name("Stats start"));
