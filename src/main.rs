@@ -33,6 +33,10 @@ struct Viewer {
     rms_start: f64,
     rms_end: f64,
     phases: Vec<Vec<Phase>>,
+    star_kinds: Vec<u16>,
+    candidate_kinds: Vec<u16>,
+    inventory: Vec<(u16,usize,usize)>,
+    clicked_time: Option<u64>,
     light_theme: bool,
     hide_overlay: bool,
     hide_labels: bool,
@@ -65,19 +69,46 @@ impl Viewer {
         self.rms_phase = 0;
         self.rms_start = 0.0;
         self.rms_end = (self.end-self.origin) as f64/1000.0;
-        self.phases = (0x3a..=0x3c).map(|kind| {
+        self.clicked_time = None;
+        let mut inventory = std::collections::BTreeMap::new();
+        for r in &self.records { *inventory.entry((r.kind,r.payload.len())).or_insert(0usize) += 1; }
+        self.inventory = inventory.into_iter().map(|((k,l),n)|(k,l,n)).collect();
+        self.star_kinds = (0x3a..=0x3c).filter(|&k| self.records.iter().any(|r|r.kind==k && r.payload.len()==24)).collect();
+        self.candidate_kinds = self.inventory.iter().filter_map(|&(k,l,_)| {
+            if l==24 && !matches!(k,0x38|0x3a..=0x3e|0x44) && self.records.iter().any(|r| r.kind==k && self.in_session(r) && Self::star(r).is_some()) {Some(k)} else {None}
+        }).collect();
+        self.candidate_kinds.sort_unstable();
+        self.candidate_kinds.dedup();
+        self.rebuild_phases();
+        self.images = images;
+        self.images.sort_by_key(|r|r.timestamp);
+        self.folder = Some(folder);
+        self.selected = self.images.iter().position(|r| self.in_session(r)).unwrap_or(0);
+        self.texture = None;
+        self.status = format!("{} records · {} frames · {} records outside displayed time cluster", self.records.len(), self.images.len(), self.records.iter().filter(|r| !self.in_session(r)).count());
+        Ok(())
+    }
+
+    fn rebuild_phases(&mut self) {
+        self.rms_channel=0;
+        self.rms_phase=0;
+        self.phases = self.star_kinds.iter().copied().map(|kind| {
             let samples = self.records.iter().filter(|r| r.kind == kind && self.in_session(r)).map(|r| {
                 let v = Self::star(r);
                 Sample { time: r.timestamp, x: v.as_ref().map_or(-1.0,|v|v[0]), y: v.as_ref().map_or(-1.0,|v|v[1]) }
             }).collect();
             guiding::phases(samples,2500,5.0,30)
         }).collect();
-        self.images = images;
-        self.folder = Some(folder);
-        self.selected = self.images.iter().position(|r| self.in_session(r)).unwrap_or(0);
-        self.texture = None;
-        self.status = format!("{} records · {} frames · {} records outside displayed time cluster", self.records.len(), self.images.len(), self.records.iter().filter(|r| !self.in_session(r)).count());
-        Ok(())
+
+    }
+
+    fn select_frame_at(&mut self, seconds: f64) {
+        if !seconds.is_finite() || seconds < 0.0 { return; }
+        let target = self.origin.saturating_add((seconds*1000.0).round() as u64);
+        if let Some((index,_)) = self.images.iter().enumerate().filter(|(_,r)|self.in_session(r)).min_by_key(|(_,r)|r.timestamp.abs_diff(target)) {
+            self.clicked_time = Some(target);
+            if index != self.selected { self.selected=index; self.texture=None; }
+        }
     }
 
     fn export(&self, folder: &Path) -> io::Result<()> {
@@ -91,19 +122,19 @@ impl Viewer {
                 writeln!(index, "{},{},{},{}", i+1, r.timestamp, timestamp(r.timestamp), name)?;
             }
         }
-        for kind in [0x3a,0x3b,0x3c,0x3d,0x3e] {
+        for kind in self.star_kinds.iter().copied().chain([0x3d,0x3e]) {
             let mut out = fs::File::create(folder.join(format!("type_{kind:02x}.csv")))?;
             let count = if kind == 0x3d {8} else {6};
             write!(out, "timestamp_ms,local_time")?;
             let names: &[&str] = match kind {
-                0x3a..=0x3c => &["centroid_x_candidate","centroid_y_candidate","flux_candidate","snr_candidate","peak_candidate","size_candidate"],
+                k if self.star_kinds.contains(&k) => &["centroid_x_candidate","centroid_y_candidate","flux_candidate","snr_candidate","peak_candidate","size_candidate"],
                 0x3d => &["axis_a_position_candidate","axis_b_position_candidate","axis_a_base_rate_candidate","axis_b_base_rate_candidate","axis_a_correction_candidate","axis_b_correction_candidate","axis_a_target_rate_candidate","axis_b_target_rate_candidate"],
                 _ => &["axis_a_position_candidate","axis_b_position_candidate","rotator_rate_candidate","rotator_correction_candidate","rotator_target_rate_candidate","rotator_position_candidate"],
             };
             for name in names { write!(out,",{name}")?; }
             writeln!(out)?;
             for r in self.records.iter().filter(|r| r.kind == kind) {
-                let v = if kind <= 0x3c { floats(r) } else { doubles(r) };
+                let v = if self.star_kinds.contains(&kind) { floats(r) } else { doubles(r) };
                 if v.len() != count { continue; }
                 write!(out, "{},{}", r.timestamp, timestamp(r.timestamp))?;
                 for x in v { write!(out,",{x}")?; }
@@ -116,7 +147,7 @@ impl Viewer {
             for (i,p) in phases.iter().enumerate() {
                 for sample in &p.samples {
                     let e = guiding::error(sample,p,[1.0,1.0]);
-                    writeln!(out,"{},{},{},{},{},{},{},{},{},{},{}",channel+1,i+1,sample.time,timestamp(sample.time),e[0],e[1],e[0]*self.scale,e[1]*self.scale,p.reference[0],p.reference[1],self.scale)?;
+                    writeln!(out,"{},{},{},{},{},{},{},{},{},{},{}",format!("0x{:04X}",self.star_kinds[channel]),i+1,sample.time,timestamp(sample.time),e[0],e[1],e[0]*self.scale,e[1]*self.scale,p.reference[0],p.reference[1],self.scale)?;
                 }
             }
         }
@@ -130,6 +161,7 @@ impl Viewer {
     }
 
     fn star(r: &Record) -> Option<Vec<f64>> {
+        if r.payload.len()!=24 { return None; }
         let v = floats(r);
         (v.len() == 6 && v.iter().all(|x| x.is_finite()) && v[0] >= 0.0 && v[1] >= 0.0).then_some(v)
     }
@@ -143,8 +175,8 @@ impl Viewer {
 
     fn series(&self, kind: u16, field: usize) -> PlotPoints<'static> {
         self.records.iter().filter(|r| r.kind == kind && self.in_session(r)).filter_map(|r| {
-            if self.hide_invalid && kind <= 0x3c && Self::star(r).is_none() { return None; }
-            let values = if kind <= 0x3c { floats(r) } else { doubles(r) };
+            if self.hide_invalid && self.star_kinds.contains(&kind) && Self::star(r).is_none() { return None; }
+            let values = if self.star_kinds.contains(&kind) { floats(r) } else { doubles(r) };
             let mut value = *values.get(field)?;
             if self.correction_arcsec && kind == 0x3d && (field == 4 || field == 5) { value *= 3600.0; }
             value.is_finite().then_some([self.seconds(r), value])
@@ -156,8 +188,9 @@ impl Viewer {
         egui::Frame::group(ui.style()).inner_margin(12).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("Star channel:");
-            for (i,name) in ["Star A","Star B","Star C"].iter().enumerate() {
-                if ui.selectable_value(&mut self.rms_channel,i,*name).changed() { self.rms_phase = 0; }
+            for (i,&kind) in self.star_kinds.iter().enumerate() {
+                let name = star_name(kind);
+                if ui.selectable_value(&mut self.rms_channel,i,name).changed() { self.rms_phase = 0; }
             }
             ui.label("Units:");
             ui.selectable_value(&mut self.rms_pixels,false,"Arcseconds");
@@ -216,7 +249,7 @@ impl Viewer {
         ui.heading(format!("Star displacement ({unit})"));
         ui.small("Movement around the estimated reference position.");
         {
-            Plot::new(("rms_error",self.generation,self.rms_channel,self.rms_phase,self.rms_pixels)).height(height).legend(Default::default()).link_axis(group,[true,false]).show(ui,|p| {
+            let clicked_error = Plot::new(("rms_error",self.generation,self.rms_channel,self.rms_phase,self.rms_pixels)).height(height).legend(Default::default()).link_axis(group,[true,false]).show(ui,|p| {
                 for phase in selected {
                     for axis in 0..2 {
                         let points: Vec<[f64;2]> = phase.samples.iter().map(|s|[time(s.time),guiding::error(s,phase,[scale;2])[axis]]).collect();
@@ -227,11 +260,12 @@ impl Viewer {
                 p.vline(VLine::new(lo).name("Stats start"));
                 p.vline(VLine::new(hi).name("Stats end"));
                 if let Some(x)=marker { p.vline(VLine::new(x).name("Selected image").color(egui::Color32::GOLD)); }
+                p.pointer_coordinate().map(|point|point.x)
             });
             ui.add_space(16.0);
             ui.heading(format!("Rolling RMS · {} seconds ({unit})",self.rms_window));
             ui.small("Trailing RMS resets at phase boundaries; partial windows included.");
-            Plot::new(("rms_rolling",self.generation,self.rms_channel,self.rms_phase,self.rms_pixels)).height(height).legend(Default::default()).link_axis(group,[true,false]).show(ui,|p| {
+            let clicked_rolling = Plot::new(("rms_rolling",self.generation,self.rms_channel,self.rms_phase,self.rms_pixels)).height(height).legend(Default::default()).link_axis(group,[true,false]).show(ui,|p| {
                 for phase in selected {
                     let values = guiding::rolling(phase,[scale;2],self.rms_window*1000);
                     for axis in 0..3 {
@@ -240,14 +274,24 @@ impl Viewer {
                     }
                 }
                 if let Some(x)=marker { p.vline(VLine::new(x).name("Selected image").color(egui::Color32::GOLD)); }
+                p.pointer_coordinate().map(|point|point.x)
             });
-            ui.small("Time in seconds from session start. Scroll to zoom, drag to pan. Statistics range is independent of zoom.");
+            let click = if clicked_error.response.clicked() {clicked_error.inner} else if clicked_rolling.response.clicked() {clicked_rolling.inner} else {None};
+            if let Some(x)=click { self.select_frame_at(x); ui.ctx().request_repaint(); }
+            ui.small("Time in seconds from session start. Scroll to zoom, drag to pan. Statistics range is independent of zoom. Click either plot to load the nearest image.");
         }
     }
 
 }
 
 
+fn star_name(kind:u16)->String {
+    match kind {0x3a=>"Star A".into(),0x3b=>"Star B".into(),0x3c=>"Star C".into(),_=>format!("Candidate 0x{kind:04X}")}
+}
+fn star_color(i:usize)->egui::Color32 {
+    let palette=[egui::Color32::LIGHT_BLUE,egui::Color32::LIGHT_RED,egui::Color32::LIGHT_GREEN,egui::Color32::from_rgb(190,130,240),egui::Color32::from_rgb(240,160,90)];
+    if i<palette.len() {palette[i]} else {egui::Color32::from_rgb((80+i.wrapping_mul(71)%150) as u8,(80+i.wrapping_mul(113)%150) as u8,(80+i.wrapping_mul(43)%150) as u8)}
+}
 fn page_title(ui: &mut egui::Ui, title: &str, description: &str) {
     ui.label(egui::RichText::new(title).size(29.0).strong());
     ui.label(description);
@@ -283,18 +327,20 @@ impl Viewer {
     fn overview(&mut self, ui: &mut egui::Ui) {
         page_title(ui,"Session overview","Explore guiding performance, recorded stars and camera images.");
         let phases = self.phases.first().map(Vec::as_slice).unwrap_or(&[]);
+        let first_name = self.star_kinds.first().map(|&k|star_name(k)).unwrap_or_else(||"No star channels".into());
+        let phase_detail=format!("{first_name} · eligible phases");
         let r = guiding::rms(phases,[self.scale;2],[self.origin,self.end]);
         let sec = self.end.saturating_sub(self.origin)/1000;
         let normal = ui.visuals().text_color();
-        let valid = self.records.iter().filter(|r| (0x3a..=0x3c).contains(&r.kind) && self.in_session(r) && Self::star(r).is_some()).count();
+        let valid = self.records.iter().filter(|r| self.star_kinds.contains(&r.kind) && self.in_session(r) && Self::star(r).is_some()).count();
         metrics(ui,&[
-            ("Estimated total RMS",if r.count > 0 {format!("{:.2} ″",r.total)} else {"—".into()},"Star A · all eligible phases",egui::Color32::from_rgb(46,180,138)),
+            ("Estimated total RMS",if r.count > 0 {format!("{:.2} ″",r.total)} else {"—".into()},phase_detail.as_str(),egui::Color32::from_rgb(46,180,138)),
             ("Duration",format!("{}h {:02}m",sec/3600,(sec/60)%60),"Displayed session",normal),
             ("Guide frames",self.images.len().to_string(),"Recorded JPEG images",normal),
-            ("Valid star samples",valid.to_string(),"All three star channels",normal),
+            ("Valid star samples",valid.to_string(),"All enabled star channels",normal),
             ("Session start",timestamp(self.origin).chars().take(16).collect(),"Local time",normal),
             ("Pixel scale",format!("{:.3} ″/px",self.scale),"Adjustable estimate",normal),
-            ("Observation phases",phases.len().to_string(),"Star A · eligible phases",normal),
+            ("Observation phases",phases.len().to_string(),phase_detail.as_str(),normal),
             ("Telemetry records",self.records.len().to_string(),"All loaded records",normal),
         ]);
         ui.add_space(12.0);
@@ -306,7 +352,7 @@ impl Viewer {
         });
         ui.add_space(18.0);
         ui.heading("Guiding trend");
-        ui.small("Estimated 60-second rolling total RMS for Star A.");
+        ui.small(format!("Estimated 60-second rolling total RMS for {first_name}."));
         Plot::new(("overview",self.generation)).height(280.0).legend(Default::default()).show(ui,|p| {
             for phase in phases {
                 let points: Vec<[f64;2]> = guiding::rolling(phase,[self.scale;2],60_000).iter().map(|(t,r)|[(*t as f64-self.origin as f64)/1000.0,r.total]).collect();
@@ -335,13 +381,15 @@ impl Viewer {
                 ui.checkbox(&mut self.hide_overlay,"Hide star markers");
                 ui.checkbox(&mut self.hide_labels,"Hide labels");
                 ui.checkbox(&mut self.active_overlay_only,"Selected star only");
-                for (i,name) in ["Star A","Star B","Star C"].iter().enumerate() {
-                    if ui.selectable_value(&mut self.rms_channel,i,*name).changed() { self.rms_phase=0; }
+                for (i,&kind) in self.star_kinds.iter().enumerate() {
+                let name = star_name(kind);
+                    if ui.selectable_value(&mut self.rms_channel,i,name).changed() { self.rms_phase=0; }
                 }
             });
             let r = &self.images[self.selected];
             ui.label(timestamp(r.timestamp));
-            if old != self.selected { self.texture = None; }
+            if let Some(t)=self.clicked_time { ui.small(format!("Nearest recorded frame · {:.2} s from clicked time",r.timestamp.abs_diff(t) as f64/1000.0)); }
+            if old != self.selected { self.texture = None; self.clicked_time=None; }
             if self.texture.is_none() {
                 if let Some(decoded) = jpeg(r).and_then(|b| image::load_from_memory_with_format(b,image::ImageFormat::Jpeg).ok()) {
                     let rgba = decoded.to_rgba8();
@@ -354,15 +402,16 @@ impl Viewer {
                 ui.add_space(12.0);
                 let response = ui.image((tex.id(),tex.size_vec2()*scale));
                 let size = tex.size_vec2();
-                for (kind, color) in [(0x3a,egui::Color32::LIGHT_BLUE),(0x3b,egui::Color32::LIGHT_GREEN),(0x3c,egui::Color32::YELLOW)] {
+                for (i,&kind) in self.star_kinds.iter().enumerate() {
+                    let color=star_color(i);
                     if let Some((sample,v)) = self.nearest_star(kind,r.timestamp) {
-                        if !self.hide_overlay && (!self.active_overlay_only || kind as usize == 0x3a+self.rms_channel) && v[0] < size.x as f64 && v[1] < size.y as f64 {
+                        if !self.hide_overlay && (!self.active_overlay_only || i == self.rms_channel) && v[0] < size.x as f64 && v[1] < size.y as f64 {
                             let pos = response.rect.min + egui::vec2(v[0] as f32 / size.x * response.rect.width(), v[1] as f32 / size.y * response.rect.height());
                             ui.painter().circle_stroke(pos,6.0,egui::Stroke::new(1.5_f32,color));
-                            if !self.hide_labels { ui.painter().text(pos+egui::vec2(8.0,-8.0),egui::Align2::LEFT_BOTTOM,format!("Star {}", (b'A'+(kind-0x3a) as u8) as char),egui::FontId::proportional(14.0),color); }
+                            if !self.hide_labels { ui.painter().text(pos+egui::vec2(8.0,-8.0),egui::Align2::LEFT_BOTTOM,star_name(kind),egui::FontId::proportional(14.0),color); }
                         }
                         egui::Frame::group(ui.style()).inner_margin(12).show(ui,|ui| {
-                            ui.colored_label(color,egui::RichText::new(format!("Star {}",(b'A'+(kind-0x3a) as u8) as char)).strong());
+                            ui.colored_label(color,egui::RichText::new(star_name(kind)).strong());
                             ui.label(format!("Position: {:.2}, {:.2} px   •   Time offset: {} ms",v[0],v[1],sample.timestamp.abs_diff(r.timestamp)));
                             ui.label(format!("Flux {:.1}   •   SNR {:.1}   •   Peak {:.0}   •   Size {:.2}",v[2],v[3],v[4],v[5]));
                         });
@@ -379,13 +428,32 @@ impl Viewer {
         ui.checkbox(&mut self.correction_arcsec,"Convert candidate correction rates to arcsec/s");
         ui.label(format!("Displayed session: {} — {}",timestamp(self.origin),timestamp(self.end)));
         ui.label(format!("Records outside session: {}",self.records.iter().filter(|r| !self.in_session(r)).count()));
-        ui.label(format!("Invalid star samples: {}",self.records.iter().filter(|r| (0x3a..=0x3c).contains(&r.kind) && self.in_session(r) && Self::star(r).is_none()).count()));
+        ui.label(format!("Invalid star samples: {}",self.records.iter().filter(|r| self.star_kinds.contains(&r.kind) && self.in_session(r) && Self::star(r).is_none()).count()));
         ui.add_space(12.0);
         ui.heading("Record types");
         for (id,desc) in [("0x3A / 0x3B / 0x3C","Star channels A / B / C: centroid, candidate flux, SNR, peak and size"),("0x3D","Candidate mount position, model rate, correction and target rate"),("0x3E","Candidate rotator position and rates"),("0x44","JPEG camera frames"),("0x38","Unresolved telemetry")] {
             ui.horizontal_wrapped(|ui| {ui.monospace(id);ui.label(desc);});
         }
         ui.add_space(12.0);
+        ui.heading("Record inventory");
+        egui::Grid::new("record_inventory").striped(true).show(ui,|ui| {
+            ui.strong("Type"); ui.strong("Payload bytes"); ui.strong("Count"); ui.end_row();
+            for &(k,l,n) in &self.inventory { ui.monospace(format!("0x{k:04X}")); ui.label(l.to_string()); ui.label(n.to_string()); ui.end_row(); }
+        });
+        ui.add_space(12.0);
+        ui.heading("Additional star channels (experimental)");
+        ui.label("Unknown 24-byte record types with plausible centroid fields are candidates only. Enable manually after inspecting the format; this does not establish that the firmware uses the stars for guiding.");
+        let candidates=self.candidate_kinds.clone();
+        if candidates.is_empty() { ui.label("No additional candidate types detected in this session."); }
+        let mut changed=false;
+        for k in candidates {
+            let mut enabled=self.star_kinds.contains(&k);
+            if ui.checkbox(&mut enabled,format!("Enable candidate 0x{k:04X}")).changed() {
+                if enabled {self.star_kinds.push(k);} else {self.star_kinds.retain(|&x|x!=k);}
+                changed=true;
+            }
+        }
+        if changed { self.rebuild_phases(); self.generation+=1; }
         ui.heading("Analysis limitations");
         ui.label("Star roles, axis identities, correction units and the default image scale are not manufacturer-confirmed. X/Y are camera axes, not RA/DEC. Phase segmentation may omit real excursions; it is not confirmed dither detection.");
     }
@@ -398,31 +466,34 @@ impl Viewer {
             _ => page_title(ui,"Guiding","Inspect recorded correction rates and star positions."),
         }
         if self.tab == 0 { ui.checkbox(&mut self.correction_arcsec,"Show correction rates in arcsec/s (estimated conversion)"); }
-            type Series = (u16,usize,&'static str);
-            let stars = |field| vec![(0x3a,field,"Star A"),(0x3b,field,"Star B"),(0x3c,field,"Star C")];
+            type Series = (u16,usize,String);
+            let stars = |field| self.star_kinds.iter().map(|&k|(k,field,star_name(k))).collect::<Vec<Series>>();
             let plots: Vec<(&str,Vec<Series>)> = match self.tab {
                 1 => vec![("Candidate flux",stars(2)),("Candidate SNR",stars(3)),("Peak intensity (raw)",stars(4)),("Candidate star size (px)",stars(5))],
-                2 => vec![("Candidate mount position (raw)",vec![(0x3d,0,"Azimuth?"),(0x3d,1,"Altitude?")]),("Candidate model rates (raw)",vec![(0x3d,2,"Axis A model"),(0x3d,3,"Axis B model")]),("Candidate target rates (raw)",vec![(0x3d,6,"Axis A target"),(0x3d,7,"Axis B target")])],
-                3 => vec![("Candidate rotator position (raw)",vec![(0x3e,5,"Rotator position?")]),("Candidate rotator rates (raw)",vec![(0x3e,2,"Model"),(0x3e,3,"Correction"),(0x3e,4,"Target")])],
-                _ => vec![(if self.correction_arcsec {"Candidate guiding corrections (arcsec/s, provisional)"} else {"Candidate guiding corrections (raw)"},vec![(0x3d,4,"Azimuth? (field 5)"),(0x3d,5,"Altitude? (field 6)")]),("Star centroid X (candidate px)",stars(0)),("Star centroid Y (candidate px)",stars(1))],
+                2 => vec![("Candidate mount position (raw)",vec![(0x3d,0,"Azimuth?".into()),(0x3d,1,"Altitude?".into())]),("Candidate model rates (raw)",vec![(0x3d,2,"Axis A model".into()),(0x3d,3,"Axis B model".into())]),("Candidate target rates (raw)",vec![(0x3d,6,"Axis A target".into()),(0x3d,7,"Axis B target".into())])],
+                3 => vec![("Candidate rotator position (raw)",vec![(0x3e,5,"Rotator position?".into())]),("Candidate rotator rates (raw)",vec![(0x3e,2,"Model".into()),(0x3e,3,"Correction".into()),(0x3e,4,"Target".into())])],
+                _ => vec![(if self.correction_arcsec {"Candidate guiding corrections (arcsec/s, provisional)"} else {"Candidate guiding corrections (raw)"},vec![(0x3d,4,"Azimuth? (field 5)".into()),(0x3d,5,"Altitude? (field 6)".into())]),("Star centroid X (candidate px)",stars(0)),("Star centroid Y (candidate px)",stars(1))],
             };
             let height = 240.0;
             {
                 for (title,series) in plots {
                     ui.add_space(12.0);
                     ui.heading(title);
-                    Plot::new((self.generation,title)).height(height).legend(Default::default()).link_axis(egui::Id::new(("time",self.generation)),[true,false]).show(ui, |p| {
+                    let result = Plot::new((self.generation,title)).height(height).legend(Default::default()).link_axis(egui::Id::new(("time",self.generation)),[true,false]).show(ui, |p| {
                         for (i,(kind,field,name)) in series.into_iter().enumerate() {
-                            let colors = [egui::Color32::LIGHT_BLUE,egui::Color32::LIGHT_RED,egui::Color32::LIGHT_GREEN];
-                            p.line(Line::new(self.series(kind,field)).name(name).color(colors[i%3]));
+                            p.line(Line::new(self.series(kind,field)).name(name).color(star_color(i)));
                         }
                         if let Some(r) = self.images.get(self.selected).filter(|r| self.in_session(r)) {
                             p.vline(VLine::new(self.seconds(r)).name("Selected image").color(egui::Color32::GOLD));
                         }
+                        p.pointer_coordinate().map(|point|point.x)
                     });
+                    if self.tab==0 && result.response.clicked() {
+                        if let Some(x)=result.inner { self.select_frame_at(x); ui.ctx().request_repaint(); }
+                    }
                 }
             }
-            ui.label("Horizontal axis: seconds since displayed time cluster start. Scroll to zoom; drag to pan.");
+            ui.label("Horizontal axis: seconds since displayed time cluster start. Scroll to zoom; drag to pan. Click a graph to load the nearest recorded image.");
     }
 }
 
