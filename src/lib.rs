@@ -1,3 +1,5 @@
+pub mod guiding;
+
 use std::{io::{self, Read}, fs::File, path::Path};
 
 #[derive(Debug)]
