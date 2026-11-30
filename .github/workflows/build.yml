@@ -1,23 +1,47 @@
-name: Build desktop viewer
+name: Build and publish release
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag (e.g. v0.1.0); leave empty for a development prerelease'
-        required: false
+        description: 'Release version (e.g. v0.1.0)'
+        required: true
         type: string
+
+concurrency:
+  group: manual-release-${{ inputs.version }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  validate:
+    name: Validate release version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check branch and version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Run releases from the main branch." >&2
+            exit 1
+          fi
+          if [[ ! "$REQUESTED_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a stable version such as v0.1.0." >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$REQUESTED_VERSION" >/dev/null 2>&1 || gh release view "$REQUESTED_VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Version already exists. Choose a new version." >&2
+            exit 1
+          fi
+
   build:
+    needs: validate
     name: Build - ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -69,7 +93,6 @@ jobs:
 
   release:
     name: Publish GitHub release
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -87,25 +110,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            tag="$GITHUB_REF_NAME"
-            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-            else
-              gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
-            fi
-          elif [[ -n "$REQUESTED_VERSION" ]]; then
-            if [[ ! "$REQUESTED_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "Expected a version tag such as v0.1.0" >&2
-              exit 1
-            fi
-            tag="$REQUESTED_VERSION"
-            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
-              echo "Tag already exists; use a new version or run the tagged build." >&2
-              exit 1
-            fi
-            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
-          else
-            tag="dev-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
-            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "Development build $GITHUB_RUN_NUMBER ($GITHUB_RUN_ATTEMPT)" --notes "Automated build of commit $GITHUB_SHA. Experimental, unsigned binaries."
+          tag="$REQUESTED_VERSION"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1 || gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Version already exists. Choose a new version." >&2
+            exit 1
           fi
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --generate-notes --latest --prerelease=false --draft=false
