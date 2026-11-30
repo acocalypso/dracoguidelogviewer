@@ -301,7 +301,7 @@ impl Viewer {
         let mut next = self.tab;
         ui.horizontal_wrapped(|ui| {
             if ui.button("Explore guiding performance").clicked() { next=4; }
-            if ui.button("Browse guide images").clicked() { next=6; }
+            if ui.button("Browse guide images").clicked() { next=0; }
             if ui.button("Inspect guide stars").clicked() { next=1; }
         });
         ui.add_space(18.0);
@@ -319,16 +319,19 @@ impl Viewer {
     }
 
     fn images_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-            page_title(ui,"Guide images","Browse recorded camera frames and inspect matching star measurements.");
+            ui.heading("Guide camera");
+            ui.small("Recorded frames · linked to the graph");
+            ui.add_space(8.0);
             if self.images.is_empty() { ui.label("No image records loaded."); return; }
             let old = self.selected;
             ui.horizontal(|ui| {
                 if ui.button("Previous").clicked() { self.selected = self.selected.saturating_sub(1); }
                 if ui.button("Next").clicked() { self.selected = (self.selected+1).min(self.images.len()-1); }
             });
-            ui.add(egui::Slider::new(&mut self.selected, 0..=self.images.len()-1).show_value(false).text("Frame"));
+            ui.spacing_mut().slider_width = (ui.available_width()-20.0).max(80.0);
+            ui.add(egui::Slider::new(&mut self.selected, 0..=self.images.len()-1).show_value(false));
             ui.strong(format!("Frame {} of {}", self.selected+1,self.images.len()));
-            ui.horizontal_wrapped(|ui| {
+            ui.collapsing("Overlay settings", |ui| {
                 ui.checkbox(&mut self.hide_overlay,"Hide star markers");
                 ui.checkbox(&mut self.hide_labels,"Hide labels");
                 ui.checkbox(&mut self.active_overlay_only,"Selected star only");
@@ -365,7 +368,7 @@ impl Viewer {
                         });
                     }
                 }
-                ui.small("Markers use nearby measurements within 1 second. Star metrics and coordinate mapping are experimental.");
+                ui.small("Yellow line in the graphs marks the selected frame. Star metrics are experimental; matches within 1 second.");
                 if !self.in_session(r) { ui.small("Frame outside displayed telemetry time cluster."); }
             } else { ui.label("JPEG decoding failed."); }
     }
@@ -458,7 +461,7 @@ impl eframe::App for Viewer {
             ui.add_space(16.0);
             ui.label(egui::RichText::new("SESSION").size(12.0).strong());
             ui.add_space(8.0);
-            for (id,name) in [(5,"Overview"),(0,"Guiding"),(4,"Guiding performance"),(1,"Guide stars"),(6,"Images")] {
+            for (id,name) in [(5,"Overview"),(0,"Guiding"),(4,"Guiding performance"),(1,"Guide stars")] {
                 if ui.add_sized([ui.available_width(),36.0],egui::Button::new(name).selected(self.tab==id)).clicked() { self.tab=id; }
             }
             ui.add_space(20.0);
@@ -472,6 +475,18 @@ impl eframe::App for Viewer {
             ui.small("Local analysis only");
             ui.small("Source files are never modified.");
         });
+        if self.folder.is_some() && (self.tab == 0 || self.tab == 4) {
+            let width = (ctx.screen_rect().width()*0.32).clamp(240.0,520.0);
+            egui::SidePanel::right("guiding_camera").resizable(true)
+                .default_width(width).min_width(220.0)
+                .max_width((ctx.screen_rect().width()-460.0).max(220.0))
+                .show(ctx,|ui| {
+                    egui::ScrollArea::vertical().id_salt("guiding_camera_scroll").show(ui,|ui| {
+                        ui.add_space(12.0);
+                        self.images_view(ui,ctx);
+                    });
+                });
+        }
         egui::CentralPanel::default().show(ctx,|ui| {
             egui::ScrollArea::vertical().id_salt(("page",self.tab)).show(ui,|ui| {
                 ui.add_space(12.0);
@@ -487,7 +502,6 @@ impl eframe::App for Viewer {
                 }
                 match self.tab {
                     5 => self.overview(ui),
-                    6 => self.images_view(ui,ctx),
                     7 => self.advanced(ui),
                     4 => self.rms_view(ui),
                     _ => self.telemetry_view(ui),
