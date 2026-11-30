@@ -1,0 +1,7 @@
+/target/
+/guiding_export/
+/storage[0-9]*/
+/storage
+/img
+*.jpg
+*.csv
