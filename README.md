@@ -1,93 +1,91 @@
 # Draco Guide Log Viewer
 
-Native Rust desktop viewer for DWARF Draco binary guiding logs.
+A free-standing Rust desktop application for exploring DWARF Draco guiding logs after an observation session. Inspect tracking performance, browse recorded guide-camera images, and export telemetry for further analysis. All processing runs locally.
 
-## Run
+[Download for Windows, Linux or macOS](https://github.com/acocalypso/dracoguidelogviewer/releases)
 
-Install stable Rust from https://rustup.rs and run:
+## Getting started
+
+1. Connect your Draco via USB and open its storage drive.
+2. Copy a session folder such as `.log/storage0013` to your computer. Hidden folders may need to be enabled in your file manager.
+3. Launch the viewer, click **Open session**, and select the copied folder (not an individual file).
+4. Explore the session using the navigation on the left.
+
+A session folder contains `storage` (binary telemetry) and optionally `img` (recorded JPEG frames). The original logs are not modified. Use **Export CSV + images** to save decoded data to a separate directory.
+
+## What you see
+
+### Overview
+
+A session dashboard with estimated total RMS, session duration, frame count, valid star samples, start time, image scale, observation phases and telemetry record count. The trend graph shows the estimated rolling 60-second total RMS of the first available star channel.
+
+### Guiding
+
+Inspect candidate mount correction rates and the recorded X/Y positions of the guide stars. The right-hand camera panel displays the original JPEG frame with optional star markers and matching measurements.
+
+Click a graph at any time to load the nearest recorded image, or use the frame slider and Previous/Next buttons to move the yellow time marker in the graphs. The camera panel reports the time offset if no image exists at the exact clicked time. Scroll over plots to zoom and drag to pan. Resize the camera panel by dragging its divider.
+
+### Guiding performance
+
+Analyze estimated star displacement and guiding RMS in pixels or arcseconds. Choose a star channel, an observation phase or all phases, the statistics time range and a rolling window of 30, 60 or 120 seconds.
+
+| Metric | Meaning |
+| --- | --- |
+| X / Y RMS | Root mean square displacement along the camera axes |
+| Total RMS | Combined RMS of both camera axes |
+| Total error | Instantaneous radial displacement, shown in green |
+| Mean total error | Average radial displacement |
+| Peak total error | Largest radial displacement in the selected range |
+| Rolling RMS | RMS over the trailing time window |
+
+The default image scale is an estimated **1.212 arcsec/pixel**, adjustable for the optical configuration. Camera X/Y are not RA/DEC; the radial error is useful for both Alt-Az and EQ operation without an additional altitude correction.
+
+### Guide stars
+
+Inspect the recorded star channels and candidate quality measurements: flux (brightness), SNR (signal quality), peak intensity and star size. These can help identify changes in star visibility, focus or saturation, but their precise firmware definitions are not confirmed.
+
+### Diagnostics
+
+**Mount motion** and **Field rotator** show candidate positions and tracking rates. **Advanced** provides raw record IDs, payload sizes, counts, invalid sample statistics and optional additional experimental star channels.
+
+## Export
+
+The export contains timestamped JPEG images, an image index, decoded telemetry CSVs and `estimated_centroid_errors.csv` with phase references, X/Y and total displacement in pixels and estimated arcseconds. It retains raw decoded telemetry outside the displayed time cluster as well.
+
+## How to interpret the results
+
+The log format is reverse-engineered, not a manufacturer specification. The viewer estimates centroid scatter using each phase's median star position, rather than the firmware's actual lock position. Total error = sqrt(dx² + dy²); total RMS = sqrt(mean(dx² + dy²)). These are distinct from correction rates and do not measure field rotation across the entire image.
+
+Phases split at invalid samples, gaps over 2.5 seconds or jumps over 5 pixels; phases with fewer than 30 samples are excluded. These heuristics may exclude genuine excursions and are not verified dither detection. Rolling statistics reset at phase boundaries. The default scale assumes a 2688 × 1520 camera with a 0.905 × 0.512 degree field of view. Star A/B/C are neutral channel labels; they do not establish the guider's actual star count or primary/secondary roles. Additional candidate channels can be enabled manually in Advanced.
+
+## Build from source
+
+Install stable Rust from [rustup.rs](https://rustup.rs), then:
 
 ```sh
+git clone https://github.com/acocalypso/dracoguidelogviewer.git
+cd dracoguidelogviewer
 cargo run --release
-```
-
-On Ubuntu/WSL, install native GUI dependencies:
-
-```sh
-sudo apt install build-essential pkg-config libgtk-3-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev
-```
-
-WSL requires WSLg or a configured display server. Windows can run the application natively with the Rust MSVC toolchain and Visual Studio C++ build tools.
-
-## Usage
-
-Open a session directory (e.g. `storage0013`) containing `storage` and optionally `img`. Zoom and pan the linked plots; use the image slider to browse JPEGs. Export writes CSV files and timestamped JPEGs to a directory you select. Source logs are never modified.
-
-## Experimental format
-
-Each record begins with a 32-byte little-endian header: magic 0x5588, type u16, timestamp u64, payload length u32, and 16 additional bytes. Type 0x44 contains JPEG data. Types 0x3a–0x3c are candidate star measurements (six floats). Type 0x3d contains eight doubles; fields 5 and 6 are candidate corrections. Type 0x3e contains six doubles.
-
-Field semantics, timestamp interpretation and physical units are reverse-engineered, not manufacturer-confirmed. Raw plots remain available; the estimated RMS tab converts centroid displacement using a configurable provisional image scale. No private observation logs are included.
-
-## Tests
-
-```sh
 cargo test
 ```
 
+Windows requires the MSVC C++ build tools. Linux/WSL requires native GUI libraries:
 
-## Telemetry views
+```sh
+sudo apt install build-essential pkg-config libgtk-3-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libudev-dev libdbus-1-dev
+```
 
-- **Estimated RMS:** phase-relative centroid scatter, trailing RMS and configurable statistics range.
+WSL requires WSLg or a configured display server. Releases are currently unsigned.
 
-- **Guiding:** candidate mount correction rates and star centroid coordinates.
-- **Star quality:** candidate flux, SNR, peak intensity and star size.
-- **Mount:** candidate axis positions, model rates and target rates.
-- **Rotator:** candidate rotator position and rates.
+## Experimental record format
 
-The display selects the densest telemetry time cluster, splitting at gaps larger than 24 hours. The status bar reports excluded telemetry records. CSV exports retain all records, including invalid star measurements and records outside the displayed cluster. Image previews retain all frames; out-of-cluster frames are labeled.
+Records use a 32-byte little-endian header (magic 0x5588, type u16, timestamp u64, payload length u32, 16 additional bytes).
 
-The image overlay uses the nearest star-channel measurement within 1 second, provided its coordinates are finite, non-negative and inside the image. The camera coordinate mapping is not yet verified. Channel A/B/C do not imply confirmed primary/secondary star roles.
-
-### Provisional field map
-
-| Type | Fields in order |
+| Type | Candidate interpretation |
 | --- | --- |
-| 0x3A–0x3C | centroid X, centroid Y, flux, SNR, peak, size |
-| 0x3D | axis A/B position, A/B model rate, A/B correction, A/B target rate |
-| 0x3E | axis A/B position, rotator model rate, correction, target rate, position |
+| 0x3A–0x3C | Six floats: centroid X/Y, flux, SNR, peak, size |
+| 0x3D | Eight doubles: axis positions, model rates, correction rates, target rates |
+| 0x3E | Six doubles: axis positions, rotator rates and position |
+| 0x44 | JPEG frames |
 
-All names above remain reverse-engineered, not a manufacturer specification. Mount correction conversion assumes degrees/second; it is not a sky-position error.
-
-
-## Estimated guiding RMS
-
-The default provisional guide-camera scale is 1.212 arcsec/pixel, based on the assumed full-resolution 2688 × 1520 camera and 0.905 × 0.512 degree field of view. Verify the optical configuration and binning or adjust the scale manually.
-
-Choose channel A, B or C and an individual phase or all eligible phases. A phase ends at an invalid sample, a gap greater than 2.5 seconds, or a consecutive centroid jump greater than 5 pixels. Phases shorter than 30 samples are excluded. These heuristics are not verified dither or guiding-state detection and may remove real excursions. Each phase uses its own median X/Y centroid as reference. Statistics are sample-weighted across the selected phases and time range; the reference remains fixed for each phase. Trailing 30/60/120-second RMS resets at phase boundaries and includes partial windows.
-
-X and Y are camera axes, not RA/DEC. Total RMS is sqrt(RMS_X² + RMS_Y²). The result estimates centroid scatter, not the firmware's internal guiding lock error. Slow drift, star changes and dithering may affect it. The CSV export includes estimated centroid errors in pixels and arcseconds, phase references, and the selected scale for all eligible phases and channels. Raw telemetry remains available separately.
-
-The Guiding tab optionally converts candidate mount correction rates from assumed deg/s to arcsec/s (multiply by 3600). This is a rate, not an RMS or a projected sky displacement.
-
-
-## Desktop interface
-
-The session dashboard opens automatically when a log folder is loaded. Use the left navigation to switch between Overview, Guiding, Guiding Performance, Guide Stars, Mount Motion, Field Rotator and Advanced.
-
-The Overview presents session statistics and a rolling RMS trend. Guiding Performance includes the phase selector, pixel scale, statistics range and RMS cards. Guiding and Guiding Performance share a resizable guide camera panel with frame navigation and independently configurable star markers, labels and selected-channel filtering. The selected image timestamp is marked in the plots when inside the displayed session. The camera panel scrolls independently of the graphs. The toolbar provides session opening, export and light/dark theme switching.
-
-Star A/B/C are intentionally neutral names: primary and secondary roles are not established. Technical record IDs and interpretation limitations are available in Advanced.
-
-
-## Interactive frame selection and additional channels
-
-Click any Guiding or Guiding Performance plot to load the recorded JPEG nearest to that time within the displayed session. The camera panel shows the time offset; no exact image is implied between recorded frames. Dragging still pans the graph. Frame navigation updates the yellow marker in the opposite direction.
-
-The viewer discovers present known star record types (0x3A–0x3C) instead of requiring all three. Advanced lists every observed record type, payload size and count. Unknown 24-byte types with plausible finite, non-negative centroid coordinates can be manually enabled as experimental star channels. Enabled channels participate in the plots, RMS selector, overlays and CSV exports. The estimated error CSV identifies channels by their hexadecimal record type. This supports additional distinct record types without assuming that every unknown record is a star. Multiple stars packed into one record or encoded by an unknown identifier are not yet decoded, and the number of logged channels does not prove the number of stars used internally by the guider.
-
-
-### Total error for Alt-Az and EQ
-
-Guiding Performance overlays instantaneous radial total error, hypot(dx,dy), in green on the signed camera X/Y displacement plot. It can be hidden independently. Mean and peak radial errors use the selected phase and statistics range; total RMS is sqrt(mean(dx²+dy²)), not the mean radial error. The error CSV includes radial displacement in pixels and estimated arcseconds.
-
-This camera-plane magnitude is invariant under an orthogonal rotation of calibrated axes and can be used in either Alt-Az or EQ operation. Do not apply an extra altitude cosine to camera-plane displacements. For mount-coordinate angular offsets instead, the small-angle sky projection would require multiplying azimuth offset by cos(altitude); mount correction rates are not position errors. The phase-median reference remains an estimate rather than the actual firmware lock position, and no field-rotation error across the entire image is measured by a single star's radial displacement.
+Mount correction conversion assumes degrees/second and multiplies by 3600 for arcsec/s. Unknown 24-byte types may be manually enabled as candidate channels; packed multi-star records are not yet decoded.
