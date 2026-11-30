@@ -33,3 +33,25 @@ Field semantics, timestamp interpretation and physical units are reverse-enginee
 ```sh
 cargo test
 ```
+
+
+## Telemetry views
+
+- **Guiding:** candidate mount correction rates and star centroid coordinates.
+- **Star quality:** candidate flux, SNR, peak intensity and star size.
+- **Mount:** candidate axis positions, model rates and target rates.
+- **Rotator:** candidate rotator position and rates.
+
+The display selects the densest telemetry time cluster, splitting at gaps larger than 24 hours. The status bar reports excluded telemetry records. CSV exports retain all records, including invalid star measurements and records outside the displayed cluster. Image previews retain all frames; out-of-cluster frames are labeled.
+
+The image overlay uses the nearest star-channel measurement within 1 second, provided its coordinates are finite, non-negative and inside the image. The camera coordinate mapping is not yet verified. Channel A/B/C do not imply confirmed primary/secondary star roles.
+
+### Provisional field map
+
+| Type | Fields in order |
+| --- | --- |
+| 0x3A–0x3C | centroid X, centroid Y, flux, SNR, peak, size |
+| 0x3D | axis A/B position, A/B model rate, A/B correction, A/B target rate |
+| 0x3E | axis A/B position, rotator model rate, correction, target rate, position |
+
+All names above are hypotheses, not a manufacturer specification. Raw values are intentionally not converted into calibrated arcseconds or guiding RMS.
