@@ -72,8 +72,8 @@ The Guiding tab optionally converts candidate mount correction rates from assume
 
 ## Desktop interface
 
-The session dashboard opens automatically when a log folder is loaded. Use the left navigation to switch between Overview, Guiding, Guiding Performance, Guide Stars, Images, Mount Motion, Field Rotator and Advanced.
+The session dashboard opens automatically when a log folder is loaded. Use the left navigation to switch between Overview, Guiding, Guiding Performance, Guide Stars, Mount Motion, Field Rotator and Advanced.
 
-The Overview presents session statistics and a rolling RMS trend. Guiding Performance includes the phase selector, pixel scale, statistics range and RMS cards. Images has a dedicated large preview with frame navigation and independently configurable star markers, labels and selected-channel filtering. The toolbar provides session opening, export and light/dark theme switching.
+The Overview presents session statistics and a rolling RMS trend. Guiding Performance includes the phase selector, pixel scale, statistics range and RMS cards. Guiding and Guiding Performance share a resizable guide camera panel with frame navigation and independently configurable star markers, labels and selected-channel filtering. The selected image timestamp is marked in the plots when inside the displayed session. The camera panel scrolls independently of the graphs. The toolbar provides session opening, export and light/dark theme switching.
 
 Star A/B/C are intentionally neutral names: primary and secondary roles are not established. Technical record IDs and interpretation limitations are available in Advanced.
