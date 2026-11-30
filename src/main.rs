@@ -33,6 +33,10 @@ struct Viewer {
     rms_start: f64,
     rms_end: f64,
     phases: Vec<Vec<Phase>>,
+    light_theme: bool,
+    hide_overlay: bool,
+    hide_labels: bool,
+    active_overlay_only: bool,
 }
 
 impl Viewer {
@@ -53,6 +57,7 @@ impl Viewer {
         self.origin = best.first().copied().unwrap_or(0);
         self.end = best.last().copied().unwrap_or(0);
         self.generation += 1;
+        self.tab = 5;
         self.hide_invalid = true;
         self.records = records;
         if self.scale <= 0.0 { self.scale = 1.212; }
@@ -147,17 +152,20 @@ impl Viewer {
     }
 
     fn rms_view(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Estimated guiding RMS");
-        ui.small("Centroid scatter relative to each phase median, not firmware lock error or RA/DEC. Pixel scale is provisional.");
+        page_title(ui,"Guiding performance","Estimated star movement relative to each observation phase. Camera X/Y axes, not RA/DEC.");
+        egui::Frame::group(ui.style()).inner_margin(12).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("Star channel:");
-            for (i,name) in ["A (0x3A)","B (0x3B)","C (0x3C)"].iter().enumerate() {
+            for (i,name) in ["Star A","Star B","Star C"].iter().enumerate() {
                 if ui.selectable_value(&mut self.rms_channel,i,*name).changed() { self.rms_phase = 0; }
             }
-            ui.checkbox(&mut self.rms_pixels,"Show pixels");
+            ui.label("Units:");
+            ui.selectable_value(&mut self.rms_pixels,false,"Arcseconds");
+            ui.selectable_value(&mut self.rms_pixels,true,"Pixels");
             ui.label("arcsec/px");
             ui.add(egui::DragValue::new(&mut self.scale).speed(0.001_f64).range(0.01_f64..=100.0_f64).max_decimals(4));
             if ui.button("Reset scale").clicked() { self.scale = 1.212; }
+        });
         });
         let Some(phases) = self.phases.get(self.rms_channel) else { return; };
         if phases.is_empty() { ui.label("No phases with at least 30 valid samples."); return; }
@@ -186,22 +194,28 @@ impl Viewer {
         let hi = self.rms_start.max(self.rms_end);
         let bounds = [self.origin.saturating_add((lo*1000.0).round() as u64),self.origin.saturating_add((hi*1000.0).round() as u64)];
         let stats = guiding::rms(selected,[scale;2],bounds);
-        if stats.count > 0 {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(egui::Color32::LIGHT_BLUE,format!("X RMS: {:.3} {unit}",stats.x));
-                ui.colored_label(egui::Color32::LIGHT_RED,format!("Y RMS: {:.3} {unit}",stats.y));
-                ui.strong(format!("Total RMS: {:.3} {unit}",stats.total));
-                ui.label(format!("{} samples",stats.count));
-            });
-        } else { ui.label("No samples in selected statistics range."); }
-        ui.small(format!("{} eligible phases · split on invalid samples, gaps > 2.5 s or jumps > 5 px · minimum 30 samples",phases.len()));
-        let height = (ui.available_height()/2.0-32.0).max(140.0);
+        ui.add_space(12.0);
+        let value = |n:f64| if stats.count > 0 { format!("{n:.2} {unit}") } else { "—".to_owned() };
+        let normal = ui.visuals().text_color();
+        metrics(ui,&[
+            ("Total RMS",value(stats.total),"Estimated centroid scatter",egui::Color32::from_rgb(46,180,138)),
+            ("X RMS",value(stats.x),"Camera horizontal axis",egui::Color32::LIGHT_BLUE),
+            ("Y RMS",value(stats.y),"Camera vertical axis",egui::Color32::LIGHT_RED),
+            ("Samples",stats.count.to_string(),"Selected statistics range",normal),
+        ]);
+        ui.collapsing("How this estimate is calculated", |ui| {
+            ui.label(format!("{} eligible phases. Invalid samples, gaps over 2.5 s and jumps over 5 px split phases; at least 30 samples are required.",phases.len()));
+            ui.label("Each phase has its own median reference. The optical scale and firmware lock position are not verified. Real excursions may be excluded by phase splitting.");
+        });
+        let height = 265.0;
         let time = |t:u64| (t as f64-self.origin as f64)/1000.0;
         let marker = self.images.get(self.selected).filter(|r|self.in_session(r)).map(|r|time(r.timestamp));
         let group = egui::Id::new(("rms_time",self.generation,self.rms_channel,self.rms_phase));
         let colors = [egui::Color32::LIGHT_BLUE,egui::Color32::LIGHT_RED,egui::Color32::LIGHT_GREEN];
-        egui::ScrollArea::vertical().show(ui,|ui| {
-            ui.label(format!("Centroid displacement ({unit})"));
+        ui.add_space(12.0);
+        ui.heading(format!("Star displacement ({unit})"));
+        ui.small("Movement around the estimated reference position.");
+        {
             Plot::new(("rms_error",self.generation,self.rms_channel,self.rms_phase,self.rms_pixels)).height(height).legend(Default::default()).link_axis(group,[true,false]).show(ui,|p| {
                 for phase in selected {
                     for axis in 0..2 {
@@ -212,9 +226,11 @@ impl Viewer {
                 }
                 p.vline(VLine::new(lo).name("Stats start"));
                 p.vline(VLine::new(hi).name("Stats end"));
-                if let Some(x)=marker { p.vline(VLine::new(x).name("Selected image")); }
+                if let Some(x)=marker { p.vline(VLine::new(x).name("Selected image").color(egui::Color32::GOLD)); }
             });
-            ui.label(format!("Trailing {} s RMS ({unit}; partial windows included)",self.rms_window));
+            ui.add_space(16.0);
+            ui.heading(format!("Rolling RMS · {} seconds ({unit})",self.rms_window));
+            ui.small("Trailing RMS resets at phase boundaries; partial windows included.");
             Plot::new(("rms_rolling",self.generation,self.rms_channel,self.rms_phase,self.rms_pixels)).height(height).legend(Default::default()).link_axis(group,[true,false]).show(ui,|p| {
                 for phase in selected {
                     let values = guiding::rolling(phase,[scale;2],self.rms_window*1000);
@@ -223,43 +239,103 @@ impl Viewer {
                         p.line(Line::new(points).name(["X RMS","Y RMS","Total RMS"][axis]).color(colors[axis]));
                     }
                 }
-                if let Some(x)=marker { p.vline(VLine::new(x).name("Selected image")); }
+                if let Some(x)=marker { p.vline(VLine::new(x).name("Selected image").color(egui::Color32::GOLD)); }
             });
-            ui.small("Time in seconds from session start. Statistics bounds do not change the phase reference. Zoom and pan plots independently of the statistics range.");
-        });
+            ui.small("Time in seconds from session start. Scroll to zoom, drag to pan. Statistics range is independent of zoom.");
+        }
     }
 
 }
 
-impl eframe::App for Viewer {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Open session folder").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        if let Err(e) = self.load(p) { self.status = e.to_string(); }
-                    }
-                }
-                if ui.add_enabled(self.folder.is_some(), egui::Button::new("Export CSV + JPEG")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        self.status = match self.export(&p) {
-                            Ok(()) => format!("Exported to {}", p.display()),
-                            Err(e) => e.to_string(),
-                        };
-                    }
-                }
-                ui.label(&self.status);
-            });
+
+fn page_title(ui: &mut egui::Ui, title: &str, description: &str) {
+    ui.label(egui::RichText::new(title).size(29.0).strong());
+    ui.label(description);
+    ui.add_space(18.0);
+}
+
+fn metrics(ui: &mut egui::Ui, values: &[(&str,String,&str,egui::Color32)]) {
+    let count = if ui.available_width() < 740.0 {2} else {4};
+    for row in values.chunks(count) {
+        ui.columns(row.len(),|cols| {
+            for (col,(label,value,detail,color)) in cols.iter_mut().zip(row) {
+                egui::Frame::group(col.style()).inner_margin(14).show(col,|ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(egui::RichText::new(*label).size(13.0).strong());
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(value.as_str()).size(25.0).strong().color(*color));
+                    ui.add_space(4.0);
+                    ui.small(*detail);
+                });
+            }
         });
-        egui::SidePanel::right("images").resizable(true).default_width(360.0).show(ctx, |ui| {
-            ui.heading("Guide images");
+        ui.add_space(8.0);
+    }
+}
+
+impl Viewer {
+    fn open_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+            if let Err(e) = self.load(p) { self.status = format!("Could not open session: {e}"); }
+        }
+    }
+
+    fn overview(&mut self, ui: &mut egui::Ui) {
+        page_title(ui,"Session overview","Explore guiding performance, recorded stars and camera images.");
+        let phases = self.phases.first().map(Vec::as_slice).unwrap_or(&[]);
+        let r = guiding::rms(phases,[self.scale;2],[self.origin,self.end]);
+        let sec = self.end.saturating_sub(self.origin)/1000;
+        let normal = ui.visuals().text_color();
+        let valid = self.records.iter().filter(|r| (0x3a..=0x3c).contains(&r.kind) && self.in_session(r) && Self::star(r).is_some()).count();
+        metrics(ui,&[
+            ("Estimated total RMS",if r.count > 0 {format!("{:.2} ″",r.total)} else {"—".into()},"Star A · all eligible phases",egui::Color32::from_rgb(46,180,138)),
+            ("Duration",format!("{}h {:02}m",sec/3600,(sec/60)%60),"Displayed session",normal),
+            ("Guide frames",self.images.len().to_string(),"Recorded JPEG images",normal),
+            ("Valid star samples",valid.to_string(),"All three star channels",normal),
+            ("Session start",timestamp(self.origin).chars().take(16).collect(),"Local time",normal),
+            ("Pixel scale",format!("{:.3} ″/px",self.scale),"Adjustable estimate",normal),
+            ("Observation phases",phases.len().to_string(),"Star A · eligible phases",normal),
+            ("Telemetry records",self.records.len().to_string(),"All loaded records",normal),
+        ]);
+        ui.add_space(12.0);
+        let mut next = self.tab;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Explore guiding performance").clicked() { next=4; }
+            if ui.button("Browse guide images").clicked() { next=6; }
+            if ui.button("Inspect guide stars").clicked() { next=1; }
+        });
+        ui.add_space(18.0);
+        ui.heading("Guiding trend");
+        ui.small("Estimated 60-second rolling total RMS for Star A.");
+        Plot::new(("overview",self.generation)).height(280.0).legend(Default::default()).show(ui,|p| {
+            for phase in phases {
+                let points: Vec<[f64;2]> = guiding::rolling(phase,[self.scale;2],60_000).iter().map(|(t,r)|[(*t as f64-self.origin as f64)/1000.0,r.total]).collect();
+                p.line(Line::new(points).name("Total RMS (arcsec)").color(egui::Color32::from_rgb(46,180,138)));
+            }
+        });
+        ui.add_space(10.0);
+        ui.small("Experimental analysis: RMS is estimated from camera centroids, not the firmware's internal lock position. See Advanced for details.");
+        self.tab=next;
+    }
+
+    fn images_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+            page_title(ui,"Guide images","Browse recorded camera frames and inspect matching star measurements.");
             if self.images.is_empty() { ui.label("No image records loaded."); return; }
             let old = self.selected;
             ui.horizontal(|ui| {
                 if ui.button("Previous").clicked() { self.selected = self.selected.saturating_sub(1); }
                 if ui.button("Next").clicked() { self.selected = (self.selected+1).min(self.images.len()-1); }
             });
-            ui.add(egui::Slider::new(&mut self.selected, 0..=self.images.len()-1).text("Frame"));
+            ui.add(egui::Slider::new(&mut self.selected, 0..=self.images.len()-1).show_value(false).text("Frame"));
+            ui.strong(format!("Frame {} of {}", self.selected+1,self.images.len()));
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.hide_overlay,"Hide star markers");
+                ui.checkbox(&mut self.hide_labels,"Hide labels");
+                ui.checkbox(&mut self.active_overlay_only,"Selected star only");
+                for (i,name) in ["Star A","Star B","Star C"].iter().enumerate() {
+                    if ui.selectable_value(&mut self.rms_channel,i,*name).changed() { self.rms_phase=0; }
+                }
+            });
             let r = &self.images[self.selected];
             ui.label(timestamp(r.timestamp));
             if old != self.selected { self.texture = None; }
@@ -271,69 +347,169 @@ impl eframe::App for Viewer {
                 }
             }
             if let Some(tex) = &self.texture {
-                let scale = (ui.available_width()/tex.size_vec2().x).min(1.0);
+                let scale = (ui.available_width()/tex.size_vec2().x).min(620.0/tex.size_vec2().y).min(1.0);
+                ui.add_space(12.0);
                 let response = ui.image((tex.id(),tex.size_vec2()*scale));
                 let size = tex.size_vec2();
                 for (kind, color) in [(0x3a,egui::Color32::LIGHT_BLUE),(0x3b,egui::Color32::LIGHT_GREEN),(0x3c,egui::Color32::YELLOW)] {
                     if let Some((sample,v)) = self.nearest_star(kind,r.timestamp) {
-                        if v[0] < size.x as f64 && v[1] < size.y as f64 {
+                        if !self.hide_overlay && (!self.active_overlay_only || kind as usize == 0x3a+self.rms_channel) && v[0] < size.x as f64 && v[1] < size.y as f64 {
                             let pos = response.rect.min + egui::vec2(v[0] as f32 / size.x * response.rect.width(), v[1] as f32 / size.y * response.rect.height());
                             ui.painter().circle_stroke(pos,6.0,egui::Stroke::new(1.5_f32,color));
-                            ui.painter().text(pos+egui::vec2(8.0,-8.0),egui::Align2::LEFT_BOTTOM,format!("0x{kind:02X}"),egui::FontId::monospace(11.0),color);
+                            if !self.hide_labels { ui.painter().text(pos+egui::vec2(8.0,-8.0),egui::Align2::LEFT_BOTTOM,format!("Star {}", (b'A'+(kind-0x3a) as u8) as char),egui::FontId::proportional(14.0),color); }
                         }
-                        ui.colored_label(color,format!("Star channel 0x{kind:02X}: X {:.2}, Y {:.2} | Δt {} ms",v[0],v[1],sample.timestamp.abs_diff(r.timestamp)));
-                        ui.label(format!("Flux {:.1} · SNR {:.1} · Peak {:.0} · Size {:.2} (candidate fields)",v[2],v[3],v[4],v[5]));
+                        egui::Frame::group(ui.style()).inner_margin(12).show(ui,|ui| {
+                            ui.colored_label(color,egui::RichText::new(format!("Star {}",(b'A'+(kind-0x3a) as u8) as char)).strong());
+                            ui.label(format!("Position: {:.2}, {:.2} px   •   Time offset: {} ms",v[0],v[1],sample.timestamp.abs_diff(r.timestamp)));
+                            ui.label(format!("Flux {:.1}   •   SNR {:.1}   •   Peak {:.0}   •   Size {:.2}",v[2],v[3],v[4],v[5]));
+                        });
                     }
                 }
-                ui.small("Experimental overlay: nearest valid sample within 1 s; camera coordinate mapping unverified.");
+                ui.small("Markers use nearby measurements within 1 second. Star metrics and coordinate mapping are experimental.");
                 if !self.in_session(r) { ui.small("Frame outside displayed telemetry time cluster."); }
             } else { ui.label("JPEG decoding failed."); }
-        });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Draco Guide Log Viewer");
-            ui.label("Experimental decoding: axis identities and physical units are unverified.");
-            if self.records.is_empty() { ui.label("Open a storageNNNN folder to begin."); return; }
-            ui.label(format!("Session start: {}",timestamp(self.origin)));
-            ui.horizontal_wrapped(|ui| {
-                for (i,name) in ["Guiding","Star quality","Mount","Rotator","Estimated RMS"].iter().enumerate() {
-                    ui.selectable_value(&mut self.tab,i,*name);
-                }
-                ui.checkbox(&mut self.hide_invalid,"Hide invalid star samples");
-                if self.tab == 0 { ui.checkbox(&mut self.correction_arcsec,"Corrections in arcsec/s (assumes deg/s)"); }
-            });
-            let invalid = self.records.iter().filter(|r| (0x3a..=0x3c).contains(&r.kind) && self.in_session(r) && Self::star(r).is_none()).count();
-            ui.small(format!("{invalid} invalid star samples in displayed cluster · end {}",timestamp(self.end)));
-            if self.tab == 4 { self.rms_view(ui); return; }
+    }
+
+    fn advanced(&mut self, ui: &mut egui::Ui) {
+        page_title(ui,"Advanced","Raw telemetry, experimental assumptions and diagnostic settings.");
+        ui.checkbox(&mut self.hide_invalid,"Hide invalid star samples in raw plots");
+        ui.checkbox(&mut self.correction_arcsec,"Convert candidate correction rates to arcsec/s");
+        ui.label(format!("Displayed session: {} — {}",timestamp(self.origin),timestamp(self.end)));
+        ui.label(format!("Records outside session: {}",self.records.iter().filter(|r| !self.in_session(r)).count()));
+        ui.label(format!("Invalid star samples: {}",self.records.iter().filter(|r| (0x3a..=0x3c).contains(&r.kind) && self.in_session(r) && Self::star(r).is_none()).count()));
+        ui.add_space(12.0);
+        ui.heading("Record types");
+        for (id,desc) in [("0x3A / 0x3B / 0x3C","Star channels A / B / C: centroid, candidate flux, SNR, peak and size"),("0x3D","Candidate mount position, model rate, correction and target rate"),("0x3E","Candidate rotator position and rates"),("0x44","JPEG camera frames"),("0x38","Unresolved telemetry")] {
+            ui.horizontal_wrapped(|ui| {ui.monospace(id);ui.label(desc);});
+        }
+        ui.add_space(12.0);
+        ui.heading("Analysis limitations");
+        ui.label("Star roles, axis identities, correction units and the default image scale are not manufacturer-confirmed. X/Y are camera axes, not RA/DEC. Phase segmentation may omit real excursions; it is not confirmed dither detection.");
+    }
+
+    fn telemetry_view(&mut self, ui: &mut egui::Ui) {
+        match self.tab {
+            1 => page_title(ui,"Guide stars","Inspect candidate brightness, signal quality and size of recorded stars."),
+            2 => page_title(ui,"Mount motion","Explore estimated position and tracking rates of the mount."),
+            3 => page_title(ui,"Field rotator","Explore candidate rotator position and rates."),
+            _ => page_title(ui,"Guiding","Inspect recorded correction rates and star positions."),
+        }
+        if self.tab == 0 { ui.checkbox(&mut self.correction_arcsec,"Show correction rates in arcsec/s (estimated conversion)"); }
             type Series = (u16,usize,&'static str);
-            let stars = |field| vec![(0x3a,field,"Star channel A (0x3A)"),(0x3b,field,"Star channel B (0x3B)"),(0x3c,field,"Star channel C (0x3C)")];
+            let stars = |field| vec![(0x3a,field,"Star A"),(0x3b,field,"Star B"),(0x3c,field,"Star C")];
             let plots: Vec<(&str,Vec<Series>)> = match self.tab {
                 1 => vec![("Candidate flux",stars(2)),("Candidate SNR",stars(3)),("Peak intensity (raw)",stars(4)),("Candidate star size (px)",stars(5))],
                 2 => vec![("Candidate mount position (raw)",vec![(0x3d,0,"Azimuth?"),(0x3d,1,"Altitude?")]),("Candidate model rates (raw)",vec![(0x3d,2,"Axis A model"),(0x3d,3,"Axis B model")]),("Candidate target rates (raw)",vec![(0x3d,6,"Axis A target"),(0x3d,7,"Axis B target")])],
                 3 => vec![("Candidate rotator position (raw)",vec![(0x3e,5,"Rotator position?")]),("Candidate rotator rates (raw)",vec![(0x3e,2,"Model"),(0x3e,3,"Correction"),(0x3e,4,"Target")])],
                 _ => vec![(if self.correction_arcsec {"Candidate guiding corrections (arcsec/s, provisional)"} else {"Candidate guiding corrections (raw)"},vec![(0x3d,4,"Azimuth? (field 5)"),(0x3d,5,"Altitude? (field 6)")]),("Star centroid X (candidate px)",stars(0)),("Star centroid Y (candidate px)",stars(1))],
             };
-            let height = (ui.available_height()/plots.len() as f32 - 30.0).max(140.0);
-            egui::ScrollArea::vertical().show(ui,|ui| {
+            let height = 240.0;
+            {
                 for (title,series) in plots {
-                    ui.label(title);
+                    ui.add_space(12.0);
+                    ui.heading(title);
                     Plot::new((self.generation,title)).height(height).legend(Default::default()).link_axis(egui::Id::new(("time",self.generation)),[true,false]).show(ui, |p| {
-                        for (kind,field,name) in series {
-                            p.line(Line::new(self.series(kind,field)).name(name));
+                        for (i,(kind,field,name)) in series.into_iter().enumerate() {
+                            let colors = [egui::Color32::LIGHT_BLUE,egui::Color32::LIGHT_RED,egui::Color32::LIGHT_GREEN];
+                            p.line(Line::new(self.series(kind,field)).name(name).color(colors[i%3]));
                         }
                         if let Some(r) = self.images.get(self.selected).filter(|r| self.in_session(r)) {
-                            p.vline(VLine::new(self.seconds(r)).name("Selected image"));
+                            p.vline(VLine::new(self.seconds(r)).name("Selected image").color(egui::Color32::GOLD));
                         }
                     });
                 }
-            });
+            }
             ui.label("Horizontal axis: seconds since displayed time cluster start. Scroll to zoom; drag to pan.");
+    }
+}
+
+impl eframe::App for Viewer {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+            ui.add_space(7.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("DRACO").size(21.0).strong());
+                ui.label("Guide Log Viewer");
+                ui.separator();
+                if ui.add(egui::Button::new("Open session").fill(egui::Color32::from_rgb(39,101,159))).clicked() { self.open_dialog(); }
+                if ui.add_enabled(self.folder.is_some(),egui::Button::new("Export CSV + images")).clicked() {
+                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        self.status = match self.export(&p) { Ok(()) => format!("Exported to {}",p.display()), Err(e)=>format!("Export failed: {e}") };
+                    }
+                }
+                if let Some(folder)=&self.folder { ui.label(folder.file_name().unwrap_or_default().to_string_lossy().as_ref()); }
+                if ui.button(if self.light_theme {"Dark theme"} else {"Light theme"}).clicked() {
+                    self.light_theme = !self.light_theme;
+                    ctx.set_visuals(if self.light_theme {egui::Visuals::light()} else {egui::Visuals::dark()});
+                }
+            });
+            ui.add_space(7.0);
+        });
+        egui::TopBottomPanel::bottom("status").show(ctx,|ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.small(if self.status.is_empty() {"Ready · Open a session folder"} else {&self.status});
+                ui.separator();
+                ui.small("Experimental telemetry decoding");
+            });
+            ui.add_space(4.0);
+        });
+        egui::SidePanel::left("navigation").resizable(false).exact_width(190.0).show(ctx,|ui| {
+            ui.add_space(16.0);
+            ui.label(egui::RichText::new("SESSION").size(12.0).strong());
+            ui.add_space(8.0);
+            for (id,name) in [(5,"Overview"),(0,"Guiding"),(4,"Guiding performance"),(1,"Guide stars"),(6,"Images")] {
+                if ui.add_sized([ui.available_width(),36.0],egui::Button::new(name).selected(self.tab==id)).clicked() { self.tab=id; }
+            }
+            ui.add_space(20.0);
+            ui.label(egui::RichText::new("DIAGNOSTICS").size(12.0).strong());
+            ui.add_space(8.0);
+            for (id,name) in [(2,"Mount motion"),(3,"Field rotator"),(7,"Advanced")] {
+                if ui.add_sized([ui.available_width(),36.0],egui::Button::new(name).selected(self.tab==id)).clicked() { self.tab=id; }
+            }
+            ui.add_space(16.0);
+            ui.separator();
+            ui.small("Local analysis only");
+            ui.small("Source files are never modified.");
+        });
+        egui::CentralPanel::default().show(ctx,|ui| {
+            egui::ScrollArea::vertical().id_salt(("page",self.tab)).show(ui,|ui| {
+                ui.add_space(12.0);
+                if self.folder.is_none() {
+                    page_title(ui,"Welcome to Draco Guide Log Viewer","Turn your telescope's recorded guiding logs into readable graphs and images.");
+                    egui::Frame::group(ui.style()).inner_margin(24).show(ui,|ui| {
+                        ui.heading("Open an observation session");
+                        ui.label("Select a storageNNNN folder from the Draco's .log directory, containing storage and optionally img.");
+                        ui.add_space(12.0);
+                        if ui.button("Choose session folder").clicked() { self.open_dialog(); }
+                    });
+                    return;
+                }
+                match self.tab {
+                    5 => self.overview(ui),
+                    6 => self.images_view(ui,ctx),
+                    7 => self.advanced(ui),
+                    4 => self.rms_view(ui),
+                    _ => self.telemetry_view(ui),
+                }
+            });
         });
     }
 }
 
 fn main() -> eframe::Result<()> {
     eframe::run_native("Draco Guide Log Viewer", eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1200.0,850.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0,900.0]).with_min_inner_size([800.0,600.0]),
         ..Default::default()
-    }, Box::new(|_| Ok(Box::new(Viewer::default()))))
+    }, Box::new(|cc| {
+        let mut style = (*cc.egui_ctx.style()).clone();
+        style.spacing.item_spacing = egui::vec2(10.0,8.0);
+        style.spacing.button_padding = egui::vec2(12.0,7.0);
+        for (kind,size) in [(egui::TextStyle::Body,15.0),(egui::TextStyle::Button,14.0),(egui::TextStyle::Small,12.0),(egui::TextStyle::Heading,21.0)] {
+            style.text_styles.insert(kind,egui::FontId::proportional(size));
+        }
+        cc.egui_ctx.set_style(style);
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        Ok(Box::new(Viewer {tab:5,..Default::default()}))
+    }))
 }
