@@ -161,7 +161,7 @@ impl eframe::App for Viewer {
                     if let Some((sample,v)) = self.nearest_star(kind,r.timestamp) {
                         if v[0] < size.x as f64 && v[1] < size.y as f64 {
                             let pos = response.rect.min + egui::vec2(v[0] as f32 / size.x * response.rect.width(), v[1] as f32 / size.y * response.rect.height());
-                            ui.painter().circle_stroke(pos,6.0,egui::Stroke::new(1.5,color));
+                            ui.painter().circle_stroke(pos,6.0,egui::Stroke::new(1.5_f32,color));
                             ui.painter().text(pos+egui::vec2(8.0,-8.0),egui::Align2::LEFT_BOTTOM,format!("0x{kind:02X}"),egui::FontId::monospace(11.0),color);
                         }
                         ui.colored_label(color,format!("Star channel 0x{kind:02X}: X {:.2}, Y {:.2} | Δt {} ms",v[0],v[1],sample.timestamp.abs_diff(r.timestamp)));
